@@ -1,9 +1,12 @@
 'use strict';
 
-// The content-script side of the auto-download feature (1.148.0): a persisted
-// uiState.autoSaveLog toggle (⋮ menu, default ON), and onGameWon scheduling a
-// delayed __cstSaveReq post to the main-world inspector. The delay exists so the
-// last frames (final trades / VP reveal) land in the harvest before the dump.
+// The content-script side of the game-log download feature (1.148 auto-save,
+// 1.149 button + service-worker routing). Stan's chosen flow: a header BUTTON
+// downloads on demand (download == "I want this game analyzed"); the per-game
+// auto-save stays available but defaults OFF. The dump travels
+// inspector → content → service worker (chrome.downloads → Downloads/colonist-logs/),
+// falling back to the inspector's legacy anchor download when the worker is
+// unreachable.
 //
 // Order matters: "default" must run before createPanel hydrates a seeded value,
 // and createPanel can run only once per process (panel guard) — same in-file
@@ -41,29 +44,47 @@ function waitFor(got, count, maxTicks = 50) {
   });
 }
 
-test('autoSaveLog defaults ON (before any UI hydration)', () => {
-  assert.equal(cst.getUiState().autoSaveLog, true);
+function collect(flag) {
+  const got = [];
+  const listener = (e) => { if (e.data && e.data[flag]) got.push({ event: e, data: e.data }); };
+  window.addEventListener('message', listener);
+  return { got, stop: () => window.removeEventListener('message', listener) };
+}
+
+test('autoSaveLog defaults OFF (the button is the primary path since 1.149)', () => {
+  assert.equal(cst.getUiState().autoSaveLog, false);
 });
 
-test('createPanel hydrates a saved OFF back into uiState', () => {
-  localStorage.setItem(UI_KEY, JSON.stringify({ autoSaveLog: false }));
+test('createPanel hydrates a saved opt-IN back into uiState', () => {
+  localStorage.setItem(UI_KEY, JSON.stringify({ autoSaveLog: true }));
   cst.createPanel();
-  assert.equal(cst.getUiState().autoSaveLog, false, 'the persisted opt-out survives a reload');
+  assert.equal(cst.getUiState().autoSaveLog, true, 'the persisted opt-in survives a reload');
 });
 
 test('the ⋮ menu item flips the toggle, persists it, and repaints its own label', () => {
   const btn = document.querySelector('#cst-menu button[data-act="autosave-log"]');
   assert.ok(btn, 'the ⋮ menu carries the auto-save toggle');
-  assert.ok(btn.textContent.includes('☐'), 'label shows OFF (hydrated state)');
+  assert.ok(btn.textContent.includes('☑'), 'label shows ON (hydrated opt-in)');
 
   btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-  assert.equal(cst.getUiState().autoSaveLog, true, 'click turns it on');
-  assert.equal(JSON.parse(localStorage.getItem(UI_KEY)).autoSaveLog, true, 'and persists it');
-  assert.ok(btn.textContent.includes('☑'), 'label repaints in place (menu stays open)');
+  assert.equal(cst.getUiState().autoSaveLog, false, 'click turns it off');
+  assert.equal(JSON.parse(localStorage.getItem(UI_KEY)).autoSaveLog, false, 'and persists it');
+  assert.ok(btn.textContent.includes('☐'), 'label repaints in place (menu stays open)');
 
   btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-  assert.equal(cst.getUiState().autoSaveLog, false, 'click again turns it off');
-  assert.equal(JSON.parse(localStorage.getItem(UI_KEY)).autoSaveLog, false);
+  assert.equal(cst.getUiState().autoSaveLog, true, 'click again turns it on');
+  assert.equal(JSON.parse(localStorage.getItem(UI_KEY)).autoSaveLog, true);
+});
+
+test('the header 💾 button requests the inspector dump on click', async () => {
+  const btn = document.querySelector('#cst-savelog');
+  assert.ok(btn, 'the header carries the download-log button');
+  const sink = collect('__cstDumpReq');
+  btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await waitFor(sink.got, 1);
+  sink.stop();
+  assert.equal(sink.got.length, 1, 'one dump request posted');
+  assert.match(sink.got[0].data.filename, /^cst-game-.+\.json$/);
 });
 
 test('onGameWon schedules the save request when the toggle is ON', () => {
@@ -90,7 +111,7 @@ test('onGameWon schedules nothing when the toggle is OFF', () => {
   cst.startNextGame();   // leave lifecycle clean for any later test
 });
 
-test('requestWsLogSave posts a trusted __cstSaveReq with a per-game filename', async () => {
+test('requestWsLogSave posts a trusted __cstDumpReq with a per-game filename', async () => {
   assert.equal(typeof cst.requestWsLogSave, 'function');
   // Seed the board's gameId through the real full-state path — without this the
   // filename silently falls back to 'cst-game-game-…' and the assertion below
@@ -101,19 +122,59 @@ test('requestWsLogSave posts a trusted __cstSaveReq with a per-game filename', a
     gameState: { playerColor: 1, mapState: { tileHexStates: {}, tileCornerStates: {} }, playerStates: {} },
     playerUserStates: [{ selectedColor: 1, username: 'Me' }],
   });
-  const got = [];
-  const listener = (e) => {
-    if (e.data && e.data.__cstSaveReq) got.push({ event: e, data: e.data });
-  };
-  window.addEventListener('message', listener);
+  const sink = collect('__cstDumpReq');
   cst.state.gameEndTs = new Date(2026, 6, 2, 23, 30).getTime();
   cst.requestWsLogSave();
-  await waitFor(got, 1);
-  window.removeEventListener('message', listener);
+  await waitFor(sink.got, 1);
+  sink.stop();
 
-  assert.equal(got.length, 1, 'exactly one save request posted');
-  assert.equal(got[0].data.filename, 'cst-game-abc123-20260702-2330.json',
+  assert.equal(sink.got.length, 1, 'exactly one dump request posted');
+  assert.equal(sink.got[0].data.filename, 'cst-game-abc123-20260702-2330.json',
     'filename carries the LITERAL game id and the end-of-game stamp');
-  assert.equal(cst.isTrustedCstPageMessage(got[0].event), true,
+  assert.equal(cst.isTrustedCstPageMessage(sink.got[0].event), true,
     'the request passes the same trust bar the inspector applies');
+});
+
+test('a __cstDump reply is forwarded to the service worker for a foldered download', () => {
+  const sent = [];
+  global.chrome = {
+    runtime: {
+      lastError: undefined,
+      sendMessage(msg, cb) { sent.push(msg); cb({ ok: true }); },
+    },
+  };
+  window.dispatchEvent(new window.MessageEvent('message', {
+    data: { __cstDump: { filename: 'cst-game-abc123-x.json', json: '{"log":{}}' } },
+  }));
+  delete global.chrome;
+  assert.equal(sent.length, 1, 'one runtime message to the worker');
+  assert.equal(sent[0].cstDownload.filename, 'cst-game-abc123-x.json');
+  assert.equal(sent[0].cstDownload.json, '{"log":{}}');
+});
+
+test('worker unreachable → falls back to the inspector anchor download', async () => {
+  // no chrome.runtime at all (orphaned content script / worker dead)
+  const sink = collect('__cstSaveReq');
+  window.dispatchEvent(new window.MessageEvent('message', {
+    data: { __cstDump: { filename: 'cst-game-fb1.json', json: '{}' } },
+  }));
+  await waitFor(sink.got, 1);
+  assert.equal(sink.got.length, 1, 'the legacy anchor path was requested');
+  assert.equal(sink.got[0].data.filename, 'cst-game-fb1.json');
+
+  // worker answered but refused (downloads API error) → same fallback
+  global.chrome = {
+    runtime: {
+      lastError: undefined,
+      sendMessage(msg, cb) { cb({ ok: false, error: 'boom' }); },
+    },
+  };
+  window.dispatchEvent(new window.MessageEvent('message', {
+    data: { __cstDump: { filename: 'cst-game-fb2.json', json: '{}' } },
+  }));
+  delete global.chrome;
+  await waitFor(sink.got, 2);
+  sink.stop();
+  assert.equal(sink.got.length, 2, 'a worker-side failure also falls back');
+  assert.equal(sink.got[1].data.filename, 'cst-game-fb2.json');
 });

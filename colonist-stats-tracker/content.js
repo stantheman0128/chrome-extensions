@@ -1110,6 +1110,8 @@
     '<circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg>';  // more → presets menu
   const ICON_HELP = svgIcon('<circle cx="12" cy="12" r="10"/>' +
     '<path d="M9.1 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>');     // ? → how-to overlay
+  const ICON_SAVE = svgIcon('<path d="M12 3v10"/><polyline points="7 9 12 14 17 9"/>' +
+    '<path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>');                     // ↓ → download game log
   // How-to coachmark TOUR (the "?" button): a guided, one-step-at-a-time walkthrough.
   // Each step spotlights ONE element on the panel (a bright ring + everything else
   // dimmed) and parks a callout beside it explaining that exact control, with Back /
@@ -1122,6 +1124,7 @@
     overlay.innerHTML = ''; overlay._ring = overlay._card = null; overlay._helpAnimReady = false;
     const TARGETS = [
       { sel: '#cst-resync', title: t('helpReload', 'Reload'), body: t('helpReloadB', 'Re-sync from the game. Back at the lobby it clears a finished game instead, and a small tag confirms it ran.') },
+      { sel: '#cst-savelog', title: t('helpSaveLog', 'Download log'), body: t('helpSaveLogB', 'Download this game\'s full log (every event, replayable) to Downloads/colonist-logs/ — feed it to an analysis tool to review your play.') },
       { sel: '.cst-vtab', title: t('helpSwitch', 'Switch & collapse'), body: t('helpSwitchB', 'Click to switch Resources ⇄ Stats. A section header (or R / S / D) folds it; the 🎲 in the corner (or C) collapses the whole panel.') },
       { sel: '[data-pipname]', title: t('helpPips', 'Setup pips'), body: t('helpPipsB', 'Click a player’s name to show their ⚅ pips (board strength); click the ⚅ number to switch coverage ⇄ expected cards per roll.') },
       { sel: '#cst-resources [data-res]', title: t('helpHi', 'Highlight a number'), body: t('helpHiB', 'Click any value cell (or a dice column) to pin a highlight you can follow through the game. Click again to clear.') },
@@ -1285,7 +1288,7 @@
   // event stats ('stats') — same players, same rows, switched via header tabs.
   // autoSaveLog: at game end, ask the main-world inspector to auto-download its
   // full WS capture (the same dump __cstWS.save() produces by hand).
-  const uiState = { panelCollapsed: false, diceCollapsed: false, resCollapsed: false, resView: 'cards', mode: 'large', fontScale: 1, diceMode: 'auto', resOrder: ['lumber', 'brick', 'wool', 'grain', 'ore', 'unknown'], statOrder: ['s-block', 's-lost', 's-disc', 's-gain', 's-turn', 's-stolen'], highlights: [], diceHighlights: [], resColHighlights: [], pipPlayers: [], pipMode: 'unweighted', autoSaveLog: true };
+  const uiState = { panelCollapsed: false, diceCollapsed: false, resCollapsed: false, resView: 'cards', mode: 'large', fontScale: 1, diceMode: 'auto', resOrder: ['lumber', 'brick', 'wool', 'grain', 'ore', 'unknown'], statOrder: ['s-block', 's-lost', 's-disc', 's-gain', 's-turn', 's-stolen'], highlights: [], diceHighlights: [], resColHighlights: [], pipPlayers: [], pipMode: 'unweighted', autoSaveLog: false };
   // True only while a LEFT/RIGHT edge is being dragged: that gesture changes the
   // panel WIDTH without rescaling the text (the width→font zoom is reserved for
   // the bottom-right corner). The ResizeObserver checks this to skip the zoom.
@@ -1629,7 +1632,7 @@
     uiState.diceHighlights = Array.isArray(ui.diceHighlights) ? ui.diceHighlights : [];
     uiState.resColHighlights = Array.isArray(ui.resColHighlights) ? ui.resColHighlights : [];
     uiState.pipMode = ui.pipMode === 'expected' ? 'expected' : 'unweighted';
-    uiState.autoSaveLog = ui.autoSaveLog !== false;   // default ON; only an explicit opt-out sticks
+    uiState.autoSaveLog = ui.autoSaveLog === true;   // default OFF since 1.149 — the 💾 button is the primary path
     uiState.mode = 'large';                       // auto-enlarge to the large preset on appear
     const host = document.createElement('div');
     host.id = 'colonist-stats-tracker';
@@ -1664,6 +1667,7 @@
         </strong>
         <div id="cst-controls" style="display:flex;gap:4px;align-items:center;">
           ${ctrlBtn('cst-resync', ICON_SYNC, t('tipResync', 'Deep re-sync: re-read the whole game log from the top'))}
+          ${ctrlBtn('cst-savelog', ICON_SAVE, t('tipSaveLog', 'Download the game log (JSON, for post-game analysis)'))}
           ${ctrlBtn('cst-size', ICON_SHRINK, t('tipSizeToggle', 'Toggle large / small layout'))}
           ${ctrlBtn('cst-help', ICON_HELP, t('tipHelp', 'How to use — the click actions worth knowing'))}
           ${ctrlBtn('cst-prefs', ICON_MORE, t('tipPresets', 'Layout presets'))}
@@ -1806,6 +1810,12 @@
 
     host.querySelector('#cst-resync').addEventListener('click', () => {
       runResync();   // async; spins the icon + dims the body, guards re-entrancy
+    });
+
+    // Download the game log NOW (Stan's flow: downloading == "analyze this one").
+    // Same pipeline as the game-end auto-save, without the settle delay.
+    host.querySelector('#cst-savelog').addEventListener('click', () => {
+      requestWsLogSave();
     });
 
     // Large / small layout toggle.
@@ -3737,24 +3747,51 @@
     }
   }
 
-  // Auto-download the finished game's full WS capture (recent frames + the
-  // whole-game log harvest + full state) via the main-world inspector, so a
-  // post-game analysis never depends on remembering to run __cstWS.save() by
-  // hand before closing the tab. Delayed a beat so the last frames (final
-  // trades / VP reveal) land in the harvest before the dump is written.
+  // Download the game's full WS capture (recent frames + whole-game log harvest
+  // + full state) via the main-world inspector — the 💾 button on demand, or the
+  // opt-in game-end auto-save (delayed a beat so the last frames — final trades /
+  // VP reveal — land in the harvest first). The dump travels inspector →
+  // __cstDump message → service worker → Downloads/colonist-logs/ (an anchor
+  // download can't target a subfolder); a dead worker falls back to the
+  // inspector's legacy anchor download at the Downloads root.
   const AUTOSAVE_LOG_DELAY_MS = 2500;
   let autoSaveLogTimer = null;
-  function requestWsLogSave() {
-    autoSaveLogTimer = null;
+  function postToPage(msg) {
+    try {
+      const origin = window.location && window.location.origin;
+      window.postMessage(msg, origin && origin !== 'null' ? origin : '*');
+    } catch (e) { /* messaging unavailable — the manual __cstWS.save() path still works */ }
+  }
+  function wsLogFilename() {
     const gid = (wsBoard && wsBoard.gameId != null) ? wsBoard.gameId : 'game';
     const d = new Date(state.gameEndTs || Date.now());
     const two = (n) => String(n).padStart(2, '0');
-    const stamp = d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) + '-' + two(d.getHours()) + two(d.getMinutes());
+    return 'cst-game-' + gid + '-' + d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) +
+      '-' + two(d.getHours()) + two(d.getMinutes()) + '.json';
+  }
+  function requestWsLogSave() {
+    autoSaveLogTimer = null;
+    postToPage({ __cstDumpReq: true, filename: wsLogFilename() });
+  }
+  // The inspector's dump reply → hand it to the service worker for the foldered
+  // download; any failure (no runtime, no response, downloads error) falls back
+  // to asking the inspector for its plain anchor download instead — the capture
+  // must never be lost to plumbing.
+  function deliverWsLogDownload(dump) {
+    const fallback = () => postToPage({ __cstSaveReq: true, filename: dump.filename });
     try {
-      const origin = window.location && window.location.origin;
-      window.postMessage({ __cstSaveReq: true, filename: 'cst-game-' + gid + '-' + stamp + '.json' },
-        origin && origin !== 'null' ? origin : '*');
-    } catch (e) { /* messaging unavailable — the manual __cstWS.save() path still works */ }
+      if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.sendMessage) return fallback();
+      chrome.runtime.sendMessage({ cstDownload: { filename: dump.filename, json: dump.json } }, (resp) => {
+        if ((chrome.runtime && chrome.runtime.lastError) || !resp || !resp.ok) fallback();
+      });
+    } catch (e) { fallback(); }
+  }
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('message', (e) => {
+      if (!isTrustedCstPageMessage(e) || !e.data.__cstDump) return;
+      const d = e.data.__cstDump;
+      if (d && typeof d.filename === 'string' && typeof d.json === 'string') deliverWsLogDownload(d);
+    });
   }
   function scheduleAutoSaveLog() {
     const h = setTimeout(requestWsLogSave, AUTOSAVE_LOG_DELAY_MS);

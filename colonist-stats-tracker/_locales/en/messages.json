@@ -53,6 +53,15 @@
   "menuAutoSaveLog": {
     "message": "Auto-save game log"
   },
+  "tipSaveLog": {
+    "message": "Download the game log (JSON, for post-game analysis)"
+  },
+  "helpSaveLog": {
+    "message": "Download log"
+  },
+  "helpSaveLogB": {
+    "message": "Download this game's full log (every event, replayable) to Downloads/colonist-logs/ — feed it to an analysis tool to review your play."
+  },
   "textSize": {
     "message": "Text size"
   },

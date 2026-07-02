@@ -53,6 +53,15 @@
   "menuAutoSaveLog": {
     "message": "結束時自動下載遊戲紀錄"
   },
+  "tipSaveLog": {
+    "message": "下載這局的完整紀錄檔（JSON，供賽後分析）"
+  },
+  "helpSaveLog": {
+    "message": "下載紀錄檔"
+  },
+  "helpSaveLogB": {
+    "message": "把這局的完整紀錄（每個事件、可回放）下載到 Downloads/colonist-logs/，餵給分析工具回顧你的打法。"
+  },
   "textSize": {
     "message": "文字大小"
   },

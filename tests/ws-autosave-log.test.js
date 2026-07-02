@@ -103,6 +103,28 @@ test('a NEW game\'s full state resets the log harvest (indices restart at 0)', (
   assert.equal(Object.keys(log).length, 1, 'game 1\'s harvest was dropped with its game');
 });
 
+test('a __cstDumpReq replies with the serialized capture instead of downloading', async () => {
+  const got = [];
+  const listener = (e) => { if (e.data && e.data.__cstDump) got.push(e.data.__cstDump); };
+  window.addEventListener('message', listener);
+  const clicksBefore = clicks.length;
+  window.dispatchEvent(new window.MessageEvent('message', {
+    data: { __cstDumpReq: true, filename: 'cst-game-g2-req.json' },
+  }));
+  await new Promise((resolve) => {
+    let ticks = 0;
+    const step = () => (got.length >= 1 || ticks++ >= 50) ? resolve() : setTimeout(step, 0);
+    setTimeout(step, 0);
+  });
+  window.removeEventListener('message', listener);
+
+  assert.equal(got.length, 1, 'one dump reply posted to the content script');
+  assert.equal(got[0].filename, 'cst-game-g2-req.json', 'filename echoed for the download');
+  const dump = JSON.parse(got[0].json);
+  assert.ok(dump.log && Object.keys(dump.log).length >= 1, 'the reply carries the harvested log');
+  assert.equal(clicks.length, clicksBefore, 'a dump request does NOT anchor-download anything');
+});
+
 test('a reconnect full state for the SAME game keeps the harvest intact', () => {
   inspector.record('in', encode({
     id: '130',

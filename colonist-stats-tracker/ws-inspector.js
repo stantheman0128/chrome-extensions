@@ -121,6 +121,13 @@
   try { window.WebSocket = Wrapped; } catch (e) { return; }
 
   const bigintReplacer = (k, v) => (typeof v === 'bigint' ? v.toString() + 'n' : v);
+  // The one canonical capture serialization: the recent frame buffer AND the
+  // uncapped game log AND the last full state, so a capture taken late in a long
+  // game is still fully replayable (the recon rebuilds deterministically from
+  // `log`; `fullState` carries the geometry / colour↔name map / hand baseline
+  // the 500-frame buffer drops). Shared by save() and the __cstDumpReq reply.
+  const buildDump = () =>
+    JSON.stringify({ frames: buf, log: logEntries, fullState: lastFull, savedAtFrame: buf.length }, bigintReplacer);
   window.__cstWS = {
     log: buf,
     dump(n) {
@@ -212,15 +219,12 @@
     // ordering, not hand-authored ideal input).
     save(filename) {
       try {
-        // Save the recent frame buffer AND the uncapped game log AND the last full
-        // state, so a capture taken late in a long game is still fully replayable
-        // (the recon rebuilds deterministically from `log`; `fullState` carries the
-        // geometry / colour↔name map / hand baseline the 500-frame buffer drops).
-        // The auto-save path passes a per-game filename; the console path keeps
-        // the legacy fixed name.
+        // The per-game paths pass a filename; the bare console call keeps the
+        // legacy fixed name. Downloads to the Downloads ROOT (anchor) — the
+        // foldered path goes through the service worker via __cstDumpReq instead;
+        // this stays as the console tool and the worker-dead fallback.
         const name = (typeof filename === 'string' && filename) ? filename : 'cst-ws-frames.json';
-        const dump = { frames: buf, log: logEntries, fullState: lastFull, savedAtFrame: buf.length };
-        const blob = new Blob([JSON.stringify(dump, bigintReplacer)], { type: 'application/json' });
+        const blob = new Blob([buildDump()], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url; a.download = name;
@@ -231,18 +235,25 @@
       } catch (e) { return 'save failed: ' + e; }
     },
   };
-  // content.js (isolated world) posts {__cstSaveReq, filename} at game end when
-  // its auto-save toggle is on; answering from here keeps the download in ONE
-  // place — the same save() the console path uses. Same trust bar as content.js's
-  // own message intake (isTrustedCstPageMessage); an empty capture saves nothing,
-  // so a lobby-side stray request can't shower Downloads with empty files.
+  // content.js (isolated world) drives downloads through here. Two requests,
+  // same trust bar as content.js's own message intake (isTrustedCstPageMessage),
+  // and an empty capture answers neither (no empty files, no empty dumps):
+  //   {__cstDumpReq, filename} → reply {__cstDump:{filename,json}} — content
+  //     forwards it to the service worker for a Downloads/colonist-logs/ save.
+  //   {__cstSaveReq, filename} → legacy anchor download to the Downloads root —
+  //     content's fallback when the worker is unreachable; also the console path.
   window.addEventListener('message', (e) => {
-    if (!e || !e.data || e.data.__cstSaveReq !== true) return;
+    if (!e || !e.data || (e.data.__cstSaveReq !== true && e.data.__cstDumpReq !== true)) return;
     if (e.source && e.source !== window) return;
     const origin = e.origin || '';
     if (origin && !/^https?:\/\/([^\/]+\.)?colonist\.io(?::\d+)?$/i.test(origin)) return;
     if (!buf.length && !Object.keys(logEntries).length) return;
-    try { window.__cstWS.save(typeof e.data.filename === 'string' ? e.data.filename : undefined); } catch (err) {}
+    const filename = typeof e.data.filename === 'string' ? e.data.filename : undefined;
+    if (e.data.__cstDumpReq === true) {
+      try { postToContent({ __cstDump: { filename: filename || 'cst-ws-frames.json', json: buildDump() } }); } catch (err) {}
+      return;
+    }
+    try { window.__cstWS.save(filename); } catch (err) {}
   });
 
   // Global alias so a finished game can be cross-checked with a bare __cstAudit().
