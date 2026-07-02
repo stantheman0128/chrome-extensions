@@ -29,10 +29,21 @@
   const logEntries = {};
   let meta = null;
   let lastFull = null;   // the most recent type-4 frame, kept so a late save() is still replayable
+  let harvestGameId = null;   // gameSettings.id the current harvest belongs to
   function harvestLog(obj) {
     const d = obj && obj.data;
     if (!d) return;
     if (d.type === 4 && d.payload) {
+      // colonist restarts gameLogState indices at 0 every game: a NEW game's full
+      // state must drop the previous game's harvest, or the `!(k in logEntries)`
+      // dedupe below would shadow the whole next game behind stale same-index
+      // entries. A re-sync for the SAME game (reconnect / F5-less rejoin) keeps
+      // the harvest intact.
+      const gid = d.payload.gameSettings && d.payload.gameSettings.id;
+      if (gid != null && harvestGameId != null && gid !== harvestGameId) {
+        for (const k of Object.keys(logEntries)) delete logEntries[k];
+      }
+      if (gid != null) harvestGameId = gid;
       lastFull = obj;     // pin it: the 500-frame buffer drops it on a long game
       const gs = d.payload.gameState || {};
       meta = {
@@ -199,24 +210,41 @@
     // Download the raw frame buffer as JSON — the seed for real-packet "golden
     // replay" test fixtures (so tests finally exercise colonist's actual frame
     // ordering, not hand-authored ideal input).
-    save() {
+    save(filename) {
       try {
         // Save the recent frame buffer AND the uncapped game log AND the last full
         // state, so a capture taken late in a long game is still fully replayable
         // (the recon rebuilds deterministically from `log`; `fullState` carries the
         // geometry / colour↔name map / hand baseline the 500-frame buffer drops).
+        // The auto-save path passes a per-game filename; the console path keeps
+        // the legacy fixed name.
+        const name = (typeof filename === 'string' && filename) ? filename : 'cst-ws-frames.json';
         const dump = { frames: buf, log: logEntries, fullState: lastFull, savedAtFrame: buf.length };
         const blob = new Blob([JSON.stringify(dump, bigintReplacer)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
-        a.href = url; a.download = 'cst-ws-frames.json';
+        a.href = url; a.download = name;
         document.body.appendChild(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
         return 'saved ' + buf.length + ' frames + ' + Object.keys(logEntries).length + ' log entries' +
-          (lastFull ? ' + full state' : ' (no full state seen yet)') + ' to cst-ws-frames.json';
+          (lastFull ? ' + full state' : ' (no full state seen yet)') + ' to ' + name;
       } catch (e) { return 'save failed: ' + e; }
     },
   };
+  // content.js (isolated world) posts {__cstSaveReq, filename} at game end when
+  // its auto-save toggle is on; answering from here keeps the download in ONE
+  // place — the same save() the console path uses. Same trust bar as content.js's
+  // own message intake (isTrustedCstPageMessage); an empty capture saves nothing,
+  // so a lobby-side stray request can't shower Downloads with empty files.
+  window.addEventListener('message', (e) => {
+    if (!e || !e.data || e.data.__cstSaveReq !== true) return;
+    if (e.source && e.source !== window) return;
+    const origin = e.origin || '';
+    if (origin && !/^https?:\/\/([^\/]+\.)?colonist\.io(?::\d+)?$/i.test(origin)) return;
+    if (!buf.length && !Object.keys(logEntries).length) return;
+    try { window.__cstWS.save(typeof e.data.filename === 'string' ? e.data.filename : undefined); } catch (err) {}
+  });
+
   // Global alias so a finished game can be cross-checked with a bare __cstAudit().
   window.__cstAudit = function () { postToContent({ __cstAuditReq: true }); return 'audit requested - report prints below'; };
   console.log('%c[CST] WS inspector active — play, then run __cstAudit() or __cstWS.dump()', 'color:#2f6f9f;font-weight:600');

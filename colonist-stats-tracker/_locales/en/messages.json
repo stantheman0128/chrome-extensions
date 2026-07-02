@@ -50,6 +50,9 @@
   "menuReset": {
     "message": "Reset to defaults"
   },
+  "menuAutoSaveLog": {
+    "message": "Auto-save game log"
+  },
   "textSize": {
     "message": "Text size"
   },

@@ -50,6 +50,9 @@
   "menuReset": {
     "message": "還原預設"
   },
+  "menuAutoSaveLog": {
+    "message": "結束時自動下載遊戲紀錄"
+  },
   "textSize": {
     "message": "文字大小"
   },

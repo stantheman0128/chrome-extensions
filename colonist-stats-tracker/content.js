@@ -1245,6 +1245,11 @@
       `padding:6px 8px;cursor:pointer;font-size:0.82em;white-space:nowrap;` +
       `transition:background .12s ease;">${label}</button>`;
   }
+  // The ⋮ menu's auto-save toggle repaints its own label in place (the menu
+  // stays open, like the text-size steppers), so the label is a function.
+  function autoSaveLogLabel() {
+    return (uiState.autoSaveLog ? '☑' : '☐') + ' ' + t('menuAutoSaveLog', 'Auto-save game log');
+  }
 
   // An <img> of colonist's resource card, sized in EM so it scales with the
   // panel font (which itself tracks the panel width). alt falls back to the
@@ -1278,7 +1283,9 @@
   // pair to breathe (else digits); 'faces'/'digits' are sticky manual overrides.
   // resView: the player table shows resource columns ('cards') or the live
   // event stats ('stats') — same players, same rows, switched via header tabs.
-  const uiState = { panelCollapsed: false, diceCollapsed: false, resCollapsed: false, resView: 'cards', mode: 'large', fontScale: 1, diceMode: 'auto', resOrder: ['lumber', 'brick', 'wool', 'grain', 'ore', 'unknown'], statOrder: ['s-block', 's-lost', 's-disc', 's-gain', 's-turn', 's-stolen'], highlights: [], diceHighlights: [], resColHighlights: [], pipPlayers: [], pipMode: 'unweighted' };
+  // autoSaveLog: at game end, ask the main-world inspector to auto-download its
+  // full WS capture (the same dump __cstWS.save() produces by hand).
+  const uiState = { panelCollapsed: false, diceCollapsed: false, resCollapsed: false, resView: 'cards', mode: 'large', fontScale: 1, diceMode: 'auto', resOrder: ['lumber', 'brick', 'wool', 'grain', 'ore', 'unknown'], statOrder: ['s-block', 's-lost', 's-disc', 's-gain', 's-turn', 's-stolen'], highlights: [], diceHighlights: [], resColHighlights: [], pipPlayers: [], pipMode: 'unweighted', autoSaveLog: true };
   // True only while a LEFT/RIGHT edge is being dragged: that gesture changes the
   // panel WIDTH without rescaling the text (the width→font zoom is reserved for
   // the bottom-right corner). The ResizeObserver checks this to skip the zoom.
@@ -1622,6 +1629,7 @@
     uiState.diceHighlights = Array.isArray(ui.diceHighlights) ? ui.diceHighlights : [];
     uiState.resColHighlights = Array.isArray(ui.resColHighlights) ? ui.resColHighlights : [];
     uiState.pipMode = ui.pipMode === 'expected' ? 'expected' : 'unweighted';
+    uiState.autoSaveLog = ui.autoSaveLog !== false;   // default ON; only an explicit opt-out sticks
     uiState.mode = 'large';                       // auto-enlarge to the large preset on appear
     const host = document.createElement('div');
     host.id = 'colonist-stats-tracker';
@@ -1666,6 +1674,7 @@
           ${menuBtn('save-large', t('menuSaveLarge', 'Save current as Large'))}
           ${menuBtn('save-small', t('menuSaveSmall', 'Save current as Small'))}
           ${menuBtn('reset', t('menuReset', 'Reset to defaults'))}
+          ${menuBtn('autosave-log', autoSaveLogLabel())}
           <div style="display:flex;align-items:center;gap:6px;padding:6px 8px 3px;margin-top:3px;border-top:1px solid ${THEME.border};">
             <span style="flex:1 1 auto;font-size:0.82em;color:${THEME.textDim};">${t('textSize', 'Text size')}</span>
             <button data-act="font-down" data-tip="${t('tipSmallerText', 'Smaller text')}" style="display:inline-flex;align-items:center;justify-content:center;min-width:2.1em;height:1.8em;padding:0 .45em;border:1px solid ${THEME.border};background:transparent;color:${THEME.text};border-radius:5px;cursor:pointer;font-size:0.85em;line-height:1;white-space:nowrap;transition:background .12s;">A−</button>
@@ -1816,6 +1825,12 @@
       const act = b.getAttribute('data-act');
       if (act === 'font-down') { changeFont(-1); return; }   // keep the menu open to step
       if (act === 'font-up') { changeFont(1); return; }
+      if (act === 'autosave-log') {                          // stays open too: the flip is its own feedback
+        uiState.autoSaveLog = !uiState.autoSaveLog;
+        saveUI({ autoSaveLog: uiState.autoSaveLog });
+        b.textContent = autoSaveLogLabel();
+        return;
+      }
       if (act === 'save-large') saveCurrentAs('large');
       else if (act === 'save-small') saveCurrentAs('small');
       else if (act === 'reset') resetPresets();
@@ -3722,6 +3737,34 @@
     }
   }
 
+  // Auto-download the finished game's full WS capture (recent frames + the
+  // whole-game log harvest + full state) via the main-world inspector, so a
+  // post-game analysis never depends on remembering to run __cstWS.save() by
+  // hand before closing the tab. Delayed a beat so the last frames (final
+  // trades / VP reveal) land in the harvest before the dump is written.
+  const AUTOSAVE_LOG_DELAY_MS = 2500;
+  let autoSaveLogTimer = null;
+  function requestWsLogSave() {
+    autoSaveLogTimer = null;
+    const gid = (wsBoard && wsBoard.gameId != null) ? wsBoard.gameId : 'game';
+    const d = new Date(state.gameEndTs || Date.now());
+    const two = (n) => String(n).padStart(2, '0');
+    const stamp = d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) + '-' + two(d.getHours()) + two(d.getMinutes());
+    try {
+      const origin = window.location && window.location.origin;
+      window.postMessage({ __cstSaveReq: true, filename: 'cst-game-' + gid + '-' + stamp + '.json' },
+        origin && origin !== 'null' ? origin : '*');
+    } catch (e) { /* messaging unavailable — the manual __cstWS.save() path still works */ }
+  }
+  function scheduleAutoSaveLog() {
+    const h = setTimeout(requestWsLogSave, AUTOSAVE_LOG_DELAY_MS);
+    if (h && typeof h.unref === 'function') h.unref();   // Node (tests): don't hold the process open
+    autoSaveLogTimer = h;
+  }
+  function cancelAutoSaveLog() {
+    if (autoSaveLogTimer != null) { clearTimeout(autoSaveLogTimer); autoSaveLogTimer = null; }
+  }
+
   // The winner line ("X won the game!") was seen: freeze the clock, archive the
   // finished game, and get out of the way so the end screen is fully clickable.
   function onGameWon(winnerName) {
@@ -3736,6 +3779,7 @@
     endgameRecordDirty = true;   // re-affirm the record once the async save lands / late frames arrive
     autoSetCollapsed(true);
     schedulePersist();
+    if (uiState.autoSaveLog) scheduleAutoSaveLog();
     renderSoon();
   }
 
@@ -3840,6 +3884,7 @@
   // A new game is starting (next-game flow / roster change): wipe the previous
   // game's stats, restart the clock (inside resetState) and re-open the panel.
   function startNextGame() {
+    cancelAutoSaveLog();              // a pending previous-game save must not fire into the new game
     resetState();
     clearHighlights();                // the previous game's pins (cells + dice) are stale
     lifecycle = LIFE.PLAYING;
@@ -4666,6 +4711,8 @@
       saveGameRecord,
       resaveEndgameRecord,
       getEndgameRecordDirty: () => endgameRecordDirty,
+      requestWsLogSave,
+      getAutoSaveLogTimer: () => autoSaveLogTimer,
       coldestSum,
       chiSquare,
       luckTier,
