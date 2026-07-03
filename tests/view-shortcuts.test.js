@@ -78,6 +78,36 @@ test('C key is ignored while typing in an input', () => {
   input.remove();
 });
 
+test('P key toggles the pip mode (coverage ⇄ expected) and persists it', () => {
+  cst.resetState();
+  cst.getPlayer('StanTheMan01', '#CF4449');
+  cst.createPanel();
+  cst.render();
+
+  assert.equal(cst.getUiState().pipMode, 'unweighted', 'starts in coverage mode');
+  pressKey('p');
+  assert.equal(cst.getUiState().pipMode, 'expected', 'P switches to expected cards/roll');
+  assert.equal(JSON.parse(localStorage.getItem('colonist-stats-tracker:ui')).pipMode, 'expected',
+    'the mode is persisted like the ⚅ click');
+  pressKey('P'); // uppercase must work too
+  assert.equal(cst.getUiState().pipMode, 'unweighted', 'P again switches back');
+});
+
+test('P key is ignored while typing in an input (chat box)', () => {
+  const input = document.createElement('input');
+  document.body.appendChild(input);
+  pressKey('p', input);
+  assert.equal(cst.getUiState().pipMode, 'unweighted', 'typing "p" must not toggle');
+  input.remove();
+});
+
+test('P key is ignored while the panel is collapsed (like the other section keys)', () => {
+  pressKey('c');   // collapse
+  pressKey('p');
+  assert.equal(cst.getUiState().pipMode, 'unweighted', 'no pip toggle while collapsed');
+  pressKey('c');   // restore for later tests
+});
+
 // The hand-total badge is the last span inside the name cell (row's 1st child).
 const handBadge = (name) => {
   const row = document.querySelector(`[data-prow="${name}"]`);

@@ -1126,7 +1126,7 @@
       { sel: '#cst-resync', title: t('helpReload', 'Reload'), body: t('helpReloadB', 'Re-sync from the game. Back at the lobby it clears a finished game instead, and a small tag confirms it ran.') },
       { sel: '#cst-savelog', title: t('helpSaveLog', 'Download log'), body: t('helpSaveLogB', 'Download this game\'s full log (every event, replayable) to Downloads/colonist-logs/ — feed it to an analysis tool to review your play.') },
       { sel: '.cst-vtab', title: t('helpSwitch', 'Switch & collapse'), body: t('helpSwitchB', 'Click to switch Resources ⇄ Stats. A section header (or R / S / D) folds it; the 🎲 in the corner (or C) collapses the whole panel.') },
-      { sel: '[data-pipname]', title: t('helpPips', 'Setup pips'), body: t('helpPipsB', 'Click a player’s name to show their ⚅ pips (board strength); click the ⚅ number to switch coverage ⇄ expected cards per roll.') },
+      { sel: '[data-pipname]', title: t('helpPips', 'Setup pips'), body: t('helpPipsB', 'Click a player’s name to show their ⚅ pips (board strength); click the ⚅ number (or press P) to switch coverage ⇄ expected cards per roll.') },
       { sel: '#cst-resources [data-res]', title: t('helpHi', 'Highlight a number'), body: t('helpHiB', 'Click any value cell (or a dice column) to pin a highlight you can follow through the game. Click again to clear.') },
       { sel: '[data-colhead]', title: t('helpCol', 'A resource column'), body: t('helpColB', 'Click a resource header to highlight that column down every opponent and show their total — what a Monopoly would take.') },
     ];
@@ -1430,9 +1430,10 @@
   }
 
   // Keyboard shortcuts: C = whole panel, D = Dice section, R = Resources, S =
-  // Stats (R/S jump to the view, then collapse it when pressed again). All
-  // ignored while typing (colonist's chat box / any input / contenteditable) or
-  // with a modifier held. D/R/S need the panel open; C works either way.
+  // Stats (R/S jump to the view, then collapse it when pressed again), P = pip
+  // mode (coverage ⇄ expected, same as clicking the ⚅ number). All ignored
+  // while typing (colonist's chat box / any input / contenteditable) or with a
+  // modifier held. D/R/S/P need the panel open; C works either way.
   let keysBound = false;
   function bindKeys() {
     if (keysBound || typeof document === 'undefined') return;
@@ -1447,6 +1448,7 @@
       if (key === 'd') toggleFold('diceCollapsed');
       else if (key === 'r') sectionKey('cards');
       else if (key === 's') sectionKey('stats');
+      else if (key === 'p') togglePipMode();
     });
   }
 
@@ -2845,8 +2847,8 @@
     const fmtR = (v) => (exp ? v.toFixed(1) : String(v));
     const parts = RESOURCES.map((r, i) => (pm.byRes[i + 1] >= (exp ? 0.05 : 1) ? RESOURCE_LABEL[r] + ' ' + fmtR(pm.byRes[i + 1]) : null)).filter(Boolean);
     const tip = (exp
-      ? t('tipPipsExp', 'Expected cards per roll (city ×2; robber/blocked tiles excluded) — click to show coverage')
-      : t('tipPips', 'Coverage pips (dice-frequency weighted; robber/blocked tiles excluded) — click for expected cards/roll'))
+      ? t('tipPipsExp', 'Expected cards per roll (city ×2; robber/blocked tiles excluded) — click (or press P) to show coverage')
+      : t('tipPips', 'Coverage pips (dice-frequency weighted; robber/blocked tiles excluded) — click (or press P) for expected cards/roll'))
       + (parts.length ? ' — ' + parts.join(', ') : '');
     return `<span data-pipmode="1" data-tip="${escapeHtml(tip)}" ` +
       `style="flex:0 0 auto;margin-right:4px;min-width:2.7em;text-align:center;font-size:0.72em;font-weight:700;font-variant-numeric:tabular-nums;cursor:pointer;` +
