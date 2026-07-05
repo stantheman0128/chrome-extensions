@@ -1293,6 +1293,12 @@
   // panel WIDTH without rescaling the text (the width→font zoom is reserved for
   // the bottom-right corner). The ResizeObserver checks this to skip the zoom.
   let pureWidthResize = false;
+  // Until this timestamp, host width changes are PROGRAMMATIC (collapse/expand
+  // or preset-apply transitions), not the user resizing — the ResizeObserver
+  // must not record those frames into the active preset. Covers the 250-260ms
+  // transition plus the observer's own 250ms write debounce, with margin.
+  let panelAnimUntil = 0;
+  const PANEL_ANIM_GUARD_MS = 600;
   // colonist's current discard limit, refreshed once per render() (so nameCell
   // doesn't re-query the Settings DOM per row).
   let discardCap = 7;
@@ -1458,6 +1464,7 @@
   function setPanelCollapsed(collapsed) {
     uiState.panelCollapsed = collapsed;
     saveUI({ panelCollapsed: collapsed });
+    panelAnimUntil = Date.now() + PANEL_ANIM_GUARD_MS;   // the width is about to animate — not a user resize
     const host = panel;
     const body = host.querySelector('#cst-body');
     const header = host.querySelector('#cst-header');
@@ -1561,6 +1568,7 @@
       return;
     }
     clearTimeout(presetAnimTimer);
+    if (animate) panelAnimUntil = Date.now() + PANEL_ANIM_GUARD_MS;   // sliding to the preset — not a user resize
     panel.style.transition = animate
       ? 'left .25s ease, top .25s ease, width .25s ease, font-size .25s ease'
       : '';
@@ -1804,8 +1812,18 @@
         const nowFaces = diceFacesActive();
         if (nowFaces !== lastFaces) { lastFaces = nowFaces; render(); }
         if (!pureWidthResize) {
-          clearTimeout(rT);
-          rT = setTimeout(() => updateActivePreset({ width: w }), 250);
+          clearTimeout(rT);   // an animation frame also CANCELS any stale pending write
+          // A width change during a programmatic collapse/expand/preset slide is
+          // not the user resizing — recording one of those frames is exactly the
+          // "panel forgot my saved Large" bug (a write scheduled off an animation
+          // frame landed after the state changed and clobbered the preset).
+          if (Date.now() < panelAnimUntil) return;
+          rT = setTimeout(() => {
+            // Re-check at WRITE time (the schedule-time check can go stale within
+            // the debounce) and read the LIVE width, never the captured frame.
+            if (uiState.panelCollapsed || Date.now() < panelAnimUntil) return;
+            updateActivePreset({ width: host.offsetWidth });
+          }, 250);
         }
       }).observe(host);
     }
