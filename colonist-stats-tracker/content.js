@@ -1547,6 +1547,38 @@
     }
   }
 
+  // ---- Viewport clamping ----
+  // Every panel position write goes through here. Positions are persisted as
+  // presets, so an off-screen one survives reloads forever: a stored large preset
+  // of top:822 against an 825px-tall window leaves 3 visible pixels of a 447px
+  // panel, which reads as "the extension stopped working". It doesn't take a
+  // deliberate drag off-screen either — shrinking the window, showing the
+  // bookmarks bar or changing the browser zoom strands a position that was fine
+  // when it was saved, which is why this also runs on resize.
+  const MIN_VISIBLE = 32;
+  function clampPos(left, top, w, h) {
+    // A panel larger than the window pins to the origin: its header (the drag
+    // handle) has to stay grabbable or there's no way to recover it.
+    const maxLeft = Math.max(0, window.innerWidth - Math.max(w, MIN_VISIBLE));
+    const maxTop = Math.max(0, window.innerHeight - Math.max(h, MIN_VISIBLE));
+    return {
+      left: Math.min(Math.max(0, left), maxLeft),
+      top: Math.min(Math.max(0, top), maxTop),
+    };
+  }
+
+  function clampPanelIntoView() {
+    if (!panel) return;
+    const p = clampPos(
+      parseFloat(panel.style.left) || 0,
+      parseFloat(panel.style.top) || 0,
+      panel.offsetWidth,
+      panel.offsetHeight,
+    );
+    panel.style.left = p.left + 'px';
+    panel.style.top = p.top + 'px';
+  }
+
   // ---- Large / Small layout presets ----
   function sizeToggleIcon() {
     const btn = panel && panel.querySelector('#cst-size');
@@ -1573,8 +1605,11 @@
       ? 'left .25s ease, top .25s ease, width .25s ease, font-size .25s ease'
       : '';
     panel.style.right = 'auto';
-    panel.style.left = p.left + 'px';
-    panel.style.top = p.top + 'px';
+    // Clamp against the preset's own width — the panel hasn't resized to it yet,
+    // so its live offsetWidth is still the outgoing preset's.
+    const at = clampPos(p.left, p.top, p.width, panel.offsetHeight);
+    panel.style.left = at.left + 'px';
+    panel.style.top = at.top + 'px';
     panel.style.width = p.width + 'px';
     panel.style.height = 'auto';
     panel.style.fontSize = fpx(p.width);
@@ -1716,6 +1751,12 @@
       </div>`;
     document.body.appendChild(host);
     panel = host;
+    // The stored preset can be off-screen for the CURRENT window (saved on a
+    // bigger monitor, or the viewport shrank since). Pull it back before the user
+    // ever sees it, then keep it honest as the window changes — createPanel is
+    // guarded by `if (panel) return`, so this listener is only ever added once.
+    clampPanelIntoView();
+    window.addEventListener('resize', clampPanelIntoView);
     // The how-to overlay lives on <body>, NOT inside the panel: the panel is overflow:hidden
     // (and transformed), so an in-panel overlay clipped any callout that fell outside the
     // panel box. As a top-level sibling above the panel it can place callouts anywhere on
@@ -2277,8 +2318,9 @@
     window.addEventListener('mousemove', (e) => {
       if (!dragging) return;
       if (Math.abs(e.clientX - sx) + Math.abs(e.clientY - sy) > 3) moved = true;
-      el.style.left = (dx + e.clientX - sx) + 'px';
-      el.style.top  = (dy + e.clientY - sy) + 'px';
+      const at = clampPos(dx + e.clientX - sx, dy + e.clientY - sy, el.offsetWidth, el.offsetHeight);
+      el.style.left = at.left + 'px';
+      el.style.top  = at.top + 'px';
     });
     window.addEventListener('mouseup', () => {
       if (!dragging) return;
