@@ -30,6 +30,7 @@
       blockedLoss: {}, blockedDetail: {}, wsStats: {}, handRecon: {}, logTypeCounts: {}, seenLog: -1, _ready: false,
       devBought: {}, devHeld: {}, devUsed: {}, devApplied: {},   // dev-card buys per colour (held+used); devApplied = costs already charged
       processedLog: new Set(),                      // log indices already accrued (dedup; survives empty shells + index gaps)
+      stealIndices: new Set(), pendingSteals: {}, stealHistoryReady: false,
       gameId: null,                                 // gameSettings.id of the current game (new-game detection)
       dice: { counts: {}, total: 0, rolls: [] },   // histogram from roll events (type-10, or type-141 in Colonist Rush)
       audit: freshAudit(),                          // geometry-vs-production self-audit
@@ -48,6 +49,9 @@
   function resetAccrual(b) {
     b.seenLog = -1;
     b.processedLog = new Set();
+    b.stealIndices.clear();
+    b.pendingSteals = {};
+    b.stealHistoryReady = false;
     b.wsStats = {};
     b.handRecon = {};
     b.devBought = {}; b.devHeld = {}; b.devUsed = {}; b.devApplied = {};
@@ -66,8 +70,47 @@
       discards: 0, discardCards: 0, discardRes: {},
       gained: 0, gainedRes: {},
       monoTook: {}, monoLost: {},
-      stole: 0, stoleRes: {}, lost: 0, lostRes: {},
+      stole: 0, stoleFrom: {}, stoleRes: {}, lost: 0, lostTo: {}, lostRes: {},
     });
+  }
+
+  function decodeSteal(b, entry) {
+    const text = entry.text;
+    if (text.type === 16) {
+      return { thief: text.playerColorThief, victim: text.playerColorVictim, card: null };
+    }
+    // 14 names the victim, 15 names the thief. The recipient is the local
+    // player even when the reconnect snapshot omits playerColor.
+    const recipient = entry.specificRecipients?.[0];
+    const self = Number.isInteger(recipient) ? recipient : b.selfColor;
+    if (self != null && b.selfColor == null) b.selfColor = self;
+    const card = text.cardEnums?.[0];
+    return {
+      thief: text.type === 14 ? self : text.playerColor,
+      victim: text.type === 14 ? text.playerColor : self,
+      card: Number.isInteger(card) && card >= 1 && card <= 5 ? card : null,
+    };
+  }
+
+  function accrueSteal(b, { thief, victim, card }, applyHand) {
+    const taker = ensureStats(b, thief);
+    const loser = ensureStats(b, victim);
+    taker.stole += 1;
+    loser.lost += 1;
+    taker.stoleFrom[victim] = (taker.stoleFrom[victim] || 0) + 1;
+    loser.lostTo[thief] = (loser.lostTo[thief] || 0) + 1;
+    if (card != null) {
+      taker.stoleRes[card] = (taker.stoleRes[card] || 0) + 1;
+      loser.lostRes[card] = (loser.lostRes[card] || 0) + 1;
+    }
+    if (!applyHand) return; // old snapshots may already contain the hand movement
+    if (card != null) {
+      reconApply(b, thief, [card], +1);
+      reconApply(b, victim, [card], -1);
+    } else {
+      ensureRecon(b, thief).unknown += 1;
+      reconStealOne(ensureRecon(b, victim));
+    }
   }
 
   // Walk new gameLogState entries (deduped by the monotonic index) and accrue the
@@ -77,14 +120,37 @@
   // robber position for every past roll). The stateless events (discards, and
   // later gains/monopoly) are safe to accrue from the history too.
   function accrueLog(b, gameLogState, fromDiff) {
-    const entries = Object.keys(gameLogState)
+    const log = { ...b.pendingSteals, ...gameLogState };
+    const entries = Object.keys(log)
       .map((k) => parseInt(k, 10))
-      .filter((k) => !b.processedLog.has(k))   // dedup by processed-index SET, not a single max
       .sort((a, c) => a - c);
+    // Resolve identity before replay so an earlier steal can use a recipient
+    // first revealed by a later entry in the same snapshot.
+    if (b.selfColor == null) {
+      const privateSteal = Object.values(log).find((entry) =>
+        (entry?.text?.type === 14 || entry?.text?.type === 15) &&
+        Number.isInteger(entry.specificRecipients?.[0]));
+      if (privateSteal) b.selfColor = privateSteal.specificRecipients[0];
+    }
     for (const k of entries) {
-      const entry = gameLogState[String(k)];
+      const pending = b.pendingSteals[k];
+      const incoming = log[k];
+      const entry = pending && incoming !== pending
+        ? { ...pending, ...incoming, text: { ...pending.text, ...incoming?.text } }
+        : incoming;
       const text = entry && entry.text;
       if (!text) continue;                     // empty shell: leave unprocessed so the filled entry is read next frame
+      if ((text.type === 14 || text.type === 15 || text.type === 16) && !b.stealIndices.has(k)) {
+        const steal = decodeSteal(b, entry);
+        if (!Number.isInteger(steal.thief) || !Number.isInteger(steal.victim) || steal.thief === steal.victim) {
+          b.pendingSteals[k] = entry;
+          continue;
+        }
+        accrueSteal(b, steal, !b.processedLog.has(k));
+        b.stealIndices.add(k);
+        delete b.pendingSteals[k];
+      }
+      if (b.processedLog.has(k)) continue;    // a legacy replay can fill steal stats only
       b.processedLog.add(k);
       if (k > b.seenLog) b.seenLog = k;        // seenLog = max processed index (audit / compat)
       b.logTypeCounts[text.type] = (b.logTypeCounts[text.type] || 0) + 1; // audit cross-check
@@ -156,35 +222,6 @@
             if (parseInt(cc, 10) !== text.playerColor) b.handRecon[cc][res] = 0;
           }
         }
-      } else if (text.type === 14 || text.type === 15) {
-        // Knight steal, revealed privately to self (so it carries the card type).
-        // 14 = self is the thief, 15 = self is the victim; playerColor is the OTHER
-        // party; cardEnums = the single stolen card's resId. SELF is read from the
-        // event's specificRecipients (the private reveal's recipient IS self), NOT
-        // b.selfColor — a reconnect's full-state can omit playerColor, leaving
-        // selfColor null, which silently dropped self's entire steal column. We
-        // self-heal selfColor from it too. Both parties known → credit thief.stole
-        // AND victim.lost by resId; in 3p+ only steals involving self appear here.
-        const card = (text.cardEnums || [])[0];
-        const self = (entry.specificRecipients && entry.specificRecipients[0] != null)
-          ? entry.specificRecipients[0] : b.selfColor;
-        if (self != null && b.selfColor == null) b.selfColor = self;
-        if (card != null && self != null) {
-          const thief = text.type === 14 ? self : text.playerColor;
-          const victim = text.type === 14 ? text.playerColor : self;
-          if (thief != null) { const s = ensureStats(b, thief); s.stole += 1; s.stoleRes[card] = (s.stoleRes[card] || 0) + 1; }
-          if (victim != null) { const v = ensureStats(b, victim); v.lost += 1; v.lostRes[card] = (v.lostRes[card] || 0) + 1; }
-          reconApply(b, thief, [card], +1);
-          reconApply(b, victim, [card], -1);
-        }
-      } else if (text.type === 16) {
-        // Opponent-vs-opponent knight steal: the card is masked from us (cardBacks).
-        // Thief gains 1 unknown; victim loses exactly 1 card to it — reconStealOne keeps the
-        // victim's known breakdown (spends an unknown, or deducts an unambiguous single
-        // resource, or marks a negative-unknown debt) instead of collapsing it, so the row
-        // stays readable as an upper bound. This is the only genuinely-unknowable hand move.
-        if (text.playerColorThief != null) ensureRecon(b, text.playerColorThief).unknown += 1;
-        if (text.playerColorVictim != null) reconStealOne(ensureRecon(b, text.playerColorVictim));
       } else if (text.type === 10 || text.type === 141) {
         // 10 = standard dice roll; 141 = Colonist Rush's roll event (same
         // firstDice/secondDice, just no playerColor). Both feed the histogram.
@@ -244,7 +281,10 @@
     // DOM reset. A reconnect (same id) keeps the accruals; the log replay below
     // deduplicates by seenLog so it can't double-count.
     const gid = (payload && payload.gameSettings && payload.gameSettings.id) || null;
-    if (gid != null && gid !== b.gameId) resetAccrual(b);
+    if (gid != null && gid !== b.gameId) {
+      resetAccrual(b);
+      b.selfColor = null;
+    }
     if (gid != null) b.gameId = gid;
     // A full state (new game OR a same-id reconnect) interrupts any in-flight audit
     // round: the live production stream is replaced by the history replay, which does
@@ -277,7 +317,8 @@
       const ps = gs.playerStates[c];
       b.hands[c] = { cards: (ps.resourceCards && ps.resourceCards.cards) || [] };
     }
-    if (gs.gameLogState) accrueLog(b, gs.gameLogState, false); // reconnect history
+    if (gid != null && Object.values(gs.gameLogState || {}).some((entry) => entry?.text)) b.stealHistoryReady = true;
+    accrueLog(b, gs.gameLogState, false); // reconnect history and pending steals
     applyDevState(b, gs.mechanicDevelopmentCardsState);        // AFTER accrueLog: charge buys against the built hand
     // Let a same-game reconnect's gap-log replay CLAIM any RESTORED pending: a count-only
     // frame parked a residual before F5, and its naming log arrives in this full state's
@@ -921,6 +962,7 @@
     handCountOf, handBreakdownOf,
     diceOf: (b) => b.dice,
     statsOf: (b, color) => b.wsStats[color] || null,
+    hasStealHistory: (b) => b._ready && b.stealHistoryReady,
     logTypeCountsOf: (b) => b.logTypeCounts,
     ready: (b) => b._ready,
     robberTile: (b) => b.robberTile,
@@ -948,6 +990,9 @@
       processedLog: [...b.processedLog],
       seenLog: b.seenLog,
       wsStats: JSON.parse(JSON.stringify(b.wsStats || {})),
+      stealIndices: [...b.stealIndices],
+      pendingSteals: JSON.parse(JSON.stringify(b.pendingSteals)),
+      stealHistoryReady: b.stealHistoryReady,
       dice: JSON.parse(JSON.stringify(b.dice || { counts: {}, total: 0, rolls: [] })),
       logTypeCounts: { ...(b.logTypeCounts || {}) },
       devBought: { ...(b.devBought || {}) },
@@ -964,6 +1009,16 @@
       b.processedLog = new Set(Array.isArray(snap.processedLog) ? snap.processedLog : []);
       b.seenLog = Number.isFinite(snap.seenLog) ? snap.seenLog : -1;
       b.wsStats = snap.wsStats ? JSON.parse(JSON.stringify(snap.wsStats)) : {};
+      b.stealIndices = new Set(Array.isArray(snap.stealIndices) ? snap.stealIndices : []);
+      b.pendingSteals = snap.pendingSteals ? JSON.parse(JSON.stringify(snap.pendingSteals)) : {};
+      b.stealHistoryReady = snap.stealHistoryReady === true;
+      if (!Array.isArray(snap.stealIndices)) {
+        // The previous format only counted visible steals. Rebuild these fields
+        // from same-game history while retaining general dedup and hand recon.
+        for (const s of Object.values(b.wsStats)) {
+          Object.assign(s, { stole: 0, stoleFrom: {}, stoleRes: {}, lost: 0, lostTo: {}, lostRes: {} });
+        }
+      }
       b.dice = snap.dice ? JSON.parse(JSON.stringify(snap.dice)) : { counts: {}, total: 0, rolls: [] };
       b.logTypeCounts = { ...(snap.logTypeCounts || {}) };
       b.devBought = { ...(snap.devBought || {}) };

@@ -21,11 +21,11 @@ test('dice roll: "rolled [2] [2]" counts a 4', () => {
   assert.equal(cst.state.totalRolls, 1);
 });
 
-test('gain: "StanTheMan01 got [grain]" adds 1 grain and detects self', () => {
+test('gain: "StanTheMan01 got [grain]" adds 1 grain without guessing self from the avatar', () => {
   reset();
   feed(fixtures.got_self_grain);
   assert.equal(res('StanTheMan01', 'grain'), 1);
-  assert.equal(cst.state.selfName, 'StanTheMan01');
+  assert.equal(cst.state.selfName, null);
 });
 
 test('gain: "Richia got [brick] [grain]" adds one of each', () => {

@@ -11,7 +11,7 @@ const assert = require('node:assert/strict');
 // node --test runs each file in its own process, so this in-memory stub
 // (needed by the persist/restore round-trip test) doesn't leak elsewhere.
 
-const { cst, feed } = require('./helpers/setup');
+const { cst, feed, document } = require('./helpers/setup');
 
 const CARD = (r) =>
   `<img src="https://cdn.colonist.io/dist/assets/card_${r}.abc123.svg" alt="${r}">`;
@@ -19,9 +19,14 @@ const NAME = (n, c = '#c00') => `<span style="color:${c}">${n}</span>`;
 const MSG = (inner) =>
   `<div class="feedMessage-x"><span class="messagePart-x">${inner}</span></div>`;
 
-test('"Itin stole Brick from you": thief gains, self loses, others untouched', () => {
+function showLocalPlayer(t) {
+  document.body.innerHTML = '<div data-player-color="1" class="playerRow-x"><span class="username-x">Me</span></div>';
+  t.after(() => { document.body.innerHTML = ''; });
+}
+
+test('"Itin stole Brick from you": thief gains, self loses, others untouched', (t) => {
   cst.resetState();
-  cst.state.selfName = 'Me';
+  showLocalPlayer(t);
   const me = cst.getPlayer('Me', '#00c');
   const bystander = cst.getPlayer('Karl', '#0c0');
   cst.giveResource(me, 'brick', 2);
@@ -38,9 +43,9 @@ test('"Itin stole Brick from you": thief gains, self loses, others untouched', (
   assert.equal(cst.state.tally.Me.lostTo.Itin, 1);
 });
 
-test('"stole from you" WITHOUT a card img still moves one unknown card', () => {
+test('"stole from you" WITHOUT a card img still moves one unknown card', (t) => {
   cst.resetState();
-  cst.state.selfName = 'Me';
+  showLocalPlayer(t);
   const me = cst.getPlayer('Me', '#00c');
   cst.giveResource(me, 'ore', 2);
 

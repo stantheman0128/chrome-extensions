@@ -2,13 +2,13 @@
 
 // The Stats columns migrate onto the WS: board.js accrues per-colour event stats
 // from the structured game log; content.js's syncStatsFromWS() maps them into
-// state.tally by name. Phase 1 covers discards. WS-owned fields are overwritten;
-// log-only fields (cards lost to knights, trades, turns) are left untouched.
+// state.tally by name. Steal history takes over as a unit when present;
+// an unavailable WS history keeps the DOM fallback.
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { cst, relayFullState } = require('./helpers/setup');
+const { cst, feed, relayFullState } = require('./helpers/setup');
 
 function relayDiscardHistory() {
   relayFullState({
@@ -72,28 +72,41 @@ test('syncStatsFromWS maps monopoly took/lost (resId→name, color→name)', () 
   assert.deepEqual(cst.state.tally['Sancho'].monoLost, { StanTheMan01: { ore: 3 } }, 'victim lost to taker by name');
 });
 
-test('syncStatsFromWS maps self knight steals (14/15) to per-resource breakdown', () => {
+test('authoritative steal history replaces even stale DOM counts and keeps masked losses attributed', () => {
   cst.resetState();
   cst.getPlayer('StanTheMan01', '#CF4449');   // self, colour 1
   cst.getPlayer('Spicymeat', '#285FBD');      // opponent, colour 2
+  cst.getPlayer('Fourth', '#888');           // opponent, colour 4
+  cst.getPlayer('Untouched', '#090');        // no WS steal events, so reset its stale DOM total
+  cst.recordSteal('Spicymeat', 'Untouched', 3);
   relayFullState({
+    gameSettings: { id: 'steals' },
     gameState: {
       playerColor: 1, mapState: {}, playerStates: {},
       gameLogState: {
         '59': { text: { type: 14, playerColor: 2, cardEnums: [4] }, from: 1, specificRecipients: [1] },   // self(1) stole grain from colour 2
         '83': { text: { type: 15, playerColor: 2, cardEnums: [5] }, from: 2, specificRecipients: [1] },   // colour 2 stole ore from self(1)
+        '84': { text: { type: 16, playerColorThief: 4, playerColorVictim: 2 } },
       },
     },
-    playerUserStates: [{ selectedColor: 1, username: 'StanTheMan01' }, { selectedColor: 2, username: 'Spicymeat' }],
+    playerUserStates: ['StanTheMan01', 'Spicymeat', 'Untouched', 'Fourth'].map((username, i) => ({ selectedColor: i + 1, username })),
   });
   assert.equal(cst.syncStatsFromWS(), true);
   const me = cst.state.tally['StanTheMan01'];
   assert.deepEqual(me.stoleRes, { grain: 1 }, 'self stole grain (resId→name)');
   assert.deepEqual(me.lostRes, { ore: 1 }, 'self lost ore');
-  // 2-player → the opponent is fully covered too (the mirror of self).
+  assert.deepEqual(me.lostTo, { Spicymeat: 1 });
   const opp = cst.state.tally['Spicymeat'];
+  assert.equal(opp.lost, 2);
+  assert.deepEqual(opp.lostTo, { StanTheMan01: 1, Fourth: 1 });
   assert.deepEqual(opp.lostRes, { grain: 1 }, 'opponent lost the grain self took');
   assert.deepEqual(opp.stoleRes, { ore: 1 }, 'opponent stole the ore from self');
+  assert.equal(opp.stole, 1);
+  assert.equal(cst.state.tally.Untouched.lost, 0);
+  feed('<div class="feedMessage-x"><span class="messagePart-x"><span style="color:#888">Fourth</span> stole from <span style="color:#285FBD">Spicymeat</span></span></div>');
+  assert.equal(opp.lost, 2, 'the matching DOM row does not add another loss');
+  assert.match(cst.stealReportHTML('Spicymeat', 'lost'), /card_rescardback[^>]+>×1/);
+  assert.equal(cst.buildGameRecord(null).tally.Spicymeat.lost, 2);
 });
 
 test('blockLossOf keeps colonist endgame-exact even when the WS board under-counts (audit bug)', () => {

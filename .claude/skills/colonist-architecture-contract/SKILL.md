@@ -15,7 +15,7 @@ description: colonist-stats-tracker 的承重設計決策與不變量：資料�
 ## 契約 1：資料源權威層級（混合是刻意的，不是過渡期）
 
 - **WebSocket（id=130 MessagePack）是引擎權威**：資源細分、⛔、pips、幾何稽核全走 WS。理由：WS 帶完整結構化狀態；DOM log 的空殼漏讀/karma 重讀/hash class 這些老 bug 在 WS 路徑不存在。
-- **DOM log 是安全網 + 特定功能的正解**：「誰偷誰」（3+ 人互偷次數）、玩家交易敘述等，colonist 協定刻意不給或設成私密（type-14/15 只揭露涉己），log 反而有。**純 WS 化是做不到的，別立這種目標**。
+- **DOM log 是安全網 + 特定功能的來源**：玩家交易敘述、回合計時仍依賴 DOM。自 1.153 起，同局 WS 歷史一旦可用，type-14/15/16 同時提供偷牌總數和對手明細。type-16 的牌種維持未知；缺少 WS 歷史時才走 DOM 偷牌備援。
 - 注入架構：MAIN world 跑 `msgpack.js`+`ws-inspector.js`（document_start 攔 WS），isolated world 跑 `board.js`+`content.js`（document_idle，收 postMessage 建模+UI）。manifest.json:25-37。
 
 ## 契約 2：⛔ 顯示值優先序（不可重排）

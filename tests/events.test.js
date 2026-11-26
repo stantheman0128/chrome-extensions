@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { cst, feed } = require('./helpers/setup');
+const { cst, feed, document } = require('./helpers/setup');
 const { fixtures } = require('./fixtures/game-log');
 
 const RES = ['lumber', 'brick', 'wool', 'grain', 'ore'];
@@ -76,9 +76,10 @@ test('robber move does not change resources or miscount the tile icon', () => {
 
 // --- Local human steal: revealed card is recorded as known ------------------
 
-test('you-stole: with self known, the revealed card credits self and debits victim', () => {
+test('you-stole: with self known, the revealed card credits self and debits victim', (t) => {
   reset();
-  feed(fixtures.got_self_grain); // establishes selfName = StanTheMan01
+  document.body.innerHTML = '<div data-player-color="1" class="playerRow-x"><span class="username-x">StanTheMan01</span></div>';
+  t.after(() => { document.body.innerHTML = ''; });
   seed('Zinn', '#CF6B2E', { wool: 1 });
   feed(fixtures.you_stole_wool);
   assert.equal(res('StanTheMan01', 'wool'), 1);

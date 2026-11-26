@@ -62,12 +62,19 @@
       const d = m.data;
       try {
         if (d.type === 4) {
+          const previousGame = wsBoard.gameId;
           __cstBoard.applyFullState(wsBoard, d.payload);
           // a new game arrived via the WS — drop a Victory override that belongs to a
           // DIFFERENT game. Compare the override's OWN captured game id (not the board's
           // previous id, which is null on a cold boot or a legacy blob), so a restored
           // previous-game value can't linger on the new board for a beat.
           const gid = wsBoard.gameId;
+          if (previousGame != null && gid !== previousGame) {
+            selfLocked = false;
+            state.selfName = null;
+            state.pendingDomSteals = [];
+            for (const ty of Object.values(state.tally)) syncStealTally(ty);
+          }
           if (state.endgameBlocked && gid != null && state.endgameBlockedGid !== gid) {
             state.endgameBlocked = null;
             state.endgameBlockedGid = null;
@@ -207,7 +214,8 @@
     lastRollTs: null,
     players: new Map(), // name -> { color, resources:{}, unknown:number }
     seenIndices: new Set(), // log message data-index values already processed
-    selfName: null, // local human player; messages with avatar=icon_player.svg
+    selfName: null,
+    pendingDomSteals: [], // private log messages awaiting confirmed local identity
     paused: false,
     // Live per-player event tally (steals / discards / income / dev cards) and
     // the global robber-blocked-yield counter — colonist only shows these on
@@ -290,9 +298,7 @@
         // separately below so the ⚔️/💔 numbers read as "times robbed".
         stole: 0, lost: 0,       // knight cards taken from others / lost to thieves
         stoleFrom: {}, lostTo: {}, // per-opponent knight breakdown (name -> cards)
-        stoleRes: {}, lostRes: {}, // per-resource knight breakdown from WS 14/15
-        // (exact for self always, and for the opponent in a 2p game; the DOM log
-        // can't see stolen card types, so this is WS-only — left empty otherwise)
+        stoleRes: {}, lostRes: {}, // revealed resource counts; masked steals still count in totals
         // Monopoly, kept apart so it can be labelled "who Mono'd what".
         monoTook: {},            // resource -> cards I took via my own Monopoly
         monoLost: {},            // thiefName -> { resource -> cards } lost to theirs
@@ -313,18 +319,67 @@
 
   // Knight / robber steal (rolled-7 robber move OR a Knight card — same thing):
   // one unknown card, so cards == events and the ⚔️/💔 totals read as "times".
-  function recordSteal(thiefName, victimName, n) {
-    if (!n) return;
-    if (thiefName) {
-      const t = tallyOf(thiefName);
-      t.stole += n;
-      if (victimName) t.stoleFrom[victimName] = (t.stoleFrom[victimName] || 0) + n;
+  function recordSteal(thiefName, victimName, n, counts) {
+    if (!n || !thiefName || !victimName || thiefName === victimName) return;
+    const t = tallyOf(thiefName);
+    const v = tallyOf(victimName);
+    t.stole += n;
+    v.lost += n;
+    t.stoleFrom[victimName] = (t.stoleFrom[victimName] || 0) + n;
+    v.lostTo[thiefName] = (v.lostTo[thiefName] || 0) + n;
+    if (counts) {
+      t.stoleRes ||= {};
+      v.lostRes ||= {};
+      for (const r of RESOURCES) {
+        if (!counts[r]) continue;
+        t.stoleRes[r] = (t.stoleRes[r] || 0) + counts[r];
+        v.lostRes[r] = (v.lostRes[r] || 0) + counts[r];
+      }
     }
-    if (victimName) {
-      const v = tallyOf(victimName);
-      v.lost += n;
-      if (thiefName) v.lostTo[thiefName] = (v.lostTo[thiefName] || 0) + n;
+  }
+
+  function activeStealBoard() {
+    return wsBoard && __cstBoard.ready(wsBoard) &&
+      (retiredStealGameId == null || wsBoard.gameId !== retiredStealGameId);
+  }
+
+  function applyDomSteal({ thief, victim, counts, total }) {
+    const taker = thief || state.selfName;
+    const loser = victim || state.selfName;
+    if (!taker || !loser || taker === loser) return;
+    const a = getPlayer(taker);
+    const b = getPlayer(loser);
+    if (total) {
+      for (const r of RESOURCES) {
+        if (!counts[r]) continue;
+        giveResource(a, r, counts[r]);
+        takeResource(b, r, counts[r]);
+      }
+    } else {
+      transferUnknown(b, a);
     }
+    if (!activeStealBoard() || !__cstBoard.hasStealHistory(wsBoard)) recordSteal(taker, loser, total || 1, counts);
+    renderSoon();
+  }
+
+  function observeDomSteal(thief, victim, resources = {}) {
+    const event = { thief, victim, ...resources };
+    if ((thief && victim) || selfLocked) applyDomSteal(event);
+    else {
+      state.pendingDomSteals.push(event);
+      schedulePersist();
+    }
+  }
+
+  function syncSelfName() {
+    const wsName = activeStealBoard() && wsBoard.colorToName[wsBoard.selfColor];
+    const name = wsName || (!selfLocked && selfFromPanel());
+    if (!name) return false;
+    const changed = state.selfName !== name || state.pendingDomSteals.length > 0;
+    state.selfName = name;
+    selfLocked = true;
+    for (const event of state.pendingDomSteals.splice(0)) applyDomSteal(event);
+    return changed;
   }
 
   // Monopoly — kept OUT of the knight tallies so it can be labelled "who Mono'd
@@ -591,6 +646,7 @@
   function processMessage(msgEl) {
     const text = (getMessagePart(msgEl).textContent || '').toLowerCase();
     if (!text) return;
+    syncSelfName();
     // Trade proposals look like "X wants to give A for B". They aren't
     // executed trades, so skip them — otherwise the " for " in the text
     // would confuse splitTradeResources downstream.
@@ -639,42 +695,12 @@
     const primary = firstPlayerRef(msgEl);
     const player = getPlayer(primary.name, primary.color);
 
-    // Identify the local player. The player panel is authoritative — your row is
-    // the one WITHOUT the `opponentPlayerRow` class (selfFromPanel) — so it wins
-    // and locks. Only before the panel exists do we fall back to the old avatar
-    // guess (first `icon_player` name), which is unreliable in multi-human games
-    // (you and other humans share that avatar) and would otherwise mis-tag an
-    // opponent as self, producing "stole from self / to self" steal paths.
-    if (!selfLocked) {
-      const sp = selfFromPanel();
-      if (sp) {
-        state.selfName = sp;
-        selfLocked = true;
-      } else if (!state.selfName && player && !text.startsWith('you ')) {
-        const avatar = msgEl.querySelector('img[src*="icon_player"]');
-        if (avatar) state.selfName = player.name;
-      }
-    }
-
     // --- "You stole [resource] from X" — local player as thief ---
     // colonist.io reveals the actual stolen card to the player who stole it,
     // so this message contains a real card_<resource> img. The visible
     // colour-span is the victim, not the thief.
     if (text.startsWith('you stole') || text.indexOf(' you stole ') !== -1) {
-      const refs = allPlayerRefs(msgEl);
-      const { counts, total } = countResources(msgEl);
-      const thief = state.selfName ? getPlayer(state.selfName) : null;
-      const victim = refs.length ? getPlayer(refs[0].name, refs[0].color) : null;
-      if (thief && victim && total > 0) {
-        for (const r of RESOURCES) {
-          if (counts[r] > 0) {
-            giveResource(thief, r, counts[r]);
-            takeResource(victim, r, counts[r]);
-          }
-        }
-        recordSteal(thief.name, victim.name, total);
-        renderSoon();
-      }
+      if (player) observeDomSteal(null, player.name, countResources(msgEl));
       // Always claim the message — falling through would let the generic
       // "stole" branch below misread it as a Monopoly play.
       return;
@@ -828,23 +854,7 @@
       // Without this branch the message falls into the Monopoly handler below
       // (one ref + one icon) and wrongly zeroes every OTHER player's pile.
       if (text.includes('from you') && refs.length === 1) {
-        const thief = getPlayer(refs[0].name, refs[0].color);
-        const victim = state.selfName ? getPlayer(state.selfName) : null;
-        if (total > 0) {
-          for (const r of RESOURCES) {
-            if (counts[r] > 0) {
-              giveResource(thief, r, counts[r]);
-              if (victim) takeResource(victim, r, counts[r]);
-            }
-          }
-        } else if (thief && victim) {
-          // No card img in the message (colonist usually reveals your own
-          // loss, but don't bet on it) — still move one unknown card so the
-          // hand totals and the steal matrix stay right.
-          transferUnknown(victim, thief);
-        }
-        recordSteal(thief && thief.name, victim && victim.name, total || 1);
-        renderSoon();
+        observeDomSteal(refs[0].name, null, { counts, total });
         return;
       }
 
@@ -852,9 +862,7 @@
       if (refs.length >= 2) {
         const thief  = getPlayer(refs[0].name, refs[0].color);
         const victim = getPlayer(refs[1].name, refs[1].color);
-        transferUnknown(victim, thief);
-        recordSteal(thief.name, victim.name, 1);
-        renderSoon();
+        observeDomSteal(thief.name, victim.name);
         return;
       }
 
@@ -1302,7 +1310,7 @@
   // colonist's current discard limit, refreshed once per render() (so nameCell
   // doesn't re-query the Settings DOM per row).
   let discardCap = 7;
-  // Once selfName is fixed from the authoritative player panel we stop guessing.
+  // Only a current player panel or WS may resolve "you" in a DOM steal event.
   let selfLocked = false;
   // Most recent rolled sum (2..12). A bare "got" production message is attributed
   // to this number to learn the yield map. Reset on new game.
@@ -2649,10 +2657,7 @@
   // panel isn't on the page (e.g. the lobby, or under jsdom in tests).
   // The local player's own name from colonist's player panel. Every row carries
   // a `playerRow…` class, but ONLY opponents also carry `opponentPlayerRow…`, so
-  // the row WITHOUT that marker is YOU. Far more reliable than the avatar guess:
-  // colonist gives you AND other humans the same `icon_player` avatar, which made
-  // the old heuristic tag an opponent as "self" in multi-human games (the cause
-  // of the "stole from self / to self" steal paths).
+  // the row WITHOUT that marker is YOU.
   function selfFromPanel() {
     for (const row of document.querySelectorAll('[data-player-color]')) {
       const cls = (row.className || '').toString();
@@ -3046,13 +3051,15 @@
 
   // Combined steal report for a Stats cell: knight breakdown + Monopoly lines,
   // plus (on the lost side) the 7s footer. side = 'stole' | 'lost'.
-  // One line for the knight-steal RESOURCE breakdown (WS 14/15 — the DOM log can't
-  // see stolen card types): "⚔️ 🌾×2 🪨×1", biggest first.
-  function resStealLine(byRes, emoji) {
-    const parts = Object.entries(byRes || {}).filter(([, n]) => n > 0)
-      .sort((a, b) => b[1] - a[1])
+  // Resource types can be hidden even when both player roles are known.
+  function resStealLine(byRes, total, emoji) {
+    const known = Object.entries(byRes || {}).filter(([, n]) => n > 0)
+      .sort((a, b) => b[1] - a[1]);
+    if (!known.length) return '';
+    const parts = known
       .map(([res, n]) => `${iconImg(res, 1.15)}×${n}`);
-    if (!parts.length) return '';
+    const hidden = (total || 0) - known.reduce((sum, [, n]) => sum + n, 0);
+    if (hidden > 0) parts.push(`${iconImg('unknown', 1.15)}×${hidden}`);
     return `<span style="white-space:nowrap;display:inline-flex;align-items:center;gap:4px;">${emoji} ${parts.join(' ')}</span>`;
   }
 
@@ -3060,10 +3067,10 @@
     const ty = state.tally[name] || {};
     let lines;
     if (side === 'stole') {
-      lines = [resStealLine(ty.stoleRes, '⚔️')].filter(Boolean)
+      lines = [resStealLine(ty.stoleRes, ty.stole, '⚔️')].filter(Boolean)
         .concat(knightLines(ty.stoleFrom, 'stoleFromItem', 'from {who} ×{n}')).concat(monoLines(name, 'took'));
     } else {
-      lines = [resStealLine(ty.lostRes, '💔')].filter(Boolean)
+      lines = [resStealLine(ty.lostRes, ty.lost, '💔')].filter(Boolean)
         .concat(knightLines(ty.lostTo, 'lostByItem', 'stolen by {who} ×{n}')).concat(monoLines(name, 'lost'));
       const f = sevensFooterHTML();
       if (f) lines.push(f);
@@ -3537,6 +3544,10 @@
       // watching a detached node and updates silently stop. attachObserver()
       // is a cheap no-op while the container is unchanged.
       if (!rescraping) attachObserver();   // stays outside the gate — detects the "play again" container in ENDED
+      if (lifecycle !== LIFE.LOBBY && syncSelfName()) {
+        if (lifecycle === LIFE.ENDED) endgameRecordDirty = true;
+        renderSoon();
+      }
       // The MutationObserver already catches live row additions; this per-tick
       // full re-scan + panel reconcile is only a fallback for the *recycling*
       // virtual list, which can only change during play. Skipping it once the
@@ -3614,6 +3625,7 @@
     state.seenIndices = new Set();
     state.selfName = null;
     selfLocked = false;
+    state.pendingDomSteals = [];
     state.paused = false;
     state.rollHistory = [];
     state.currentTurn = null;
@@ -3667,6 +3679,7 @@
         wsBlockedBoard: currentBlockedSnap(),   // the WS board's blocked-loss + game id, restored INTO the board on reload
         accrualBoard: (wsBoard && __cstBoard.accrualSnapshot) ? __cstBoard.accrualSnapshot(wsBoard) : null,
         selfName: state.selfName,
+        pendingDomSteals: state.pendingDomSteals,
         seenIndices: [...state.seenIndices],
         players: [...state.players.values()].map((p) => ({
           name: p.name, color: p.color, unknown: p.unknown, resources: p.resources,
@@ -3708,6 +3721,8 @@
     state.roundGot = {};      // round-internal scratch — restart cleanly on restore
     state.roundBlocks = [];
     state.selfName = d.selfName || null;
+    selfLocked = false; // persisted names from older versions may be avatar guesses
+    state.pendingDomSteals = Array.isArray(d.pendingDomSteals) ? d.pendingDomSteals : [];
     state.seenIndices = new Set(d.seenIndices || []);
     state.players = new Map();
     for (const p of d.players) {
@@ -3983,6 +3998,7 @@
   // A new game is starting (next-game flow / roster change): wipe the previous
   // game's stats, restart the clock (inside resetState) and re-open the panel.
   function startNextGame() {
+    if (lifecycle === LIFE.ENDED) retiredStealGameId = endgameRecordGameId;
     cancelAutoSaveLog();              // a pending previous-game save must not fire into the new game
     resetState();
     clearHighlights();                // the previous game's pins (cells + dice) are stale
@@ -4540,17 +4556,45 @@
     return changed;
   }
 
-  // Map the WS board's per-colour Stats accumulators into state.tally by name.
-  // WS-owned columns (discards) are overwritten; log-only columns (cards lost to
-  // knights, player trades, turn timing) are left as the log derived them. No-op
-  // until the board is ready, so the lobby / pre-handshake log path is untouched.
+  function syncStealTally(ty, stats) {
+    const byName = (counts) => Object.fromEntries(Object.entries(counts || {}).flatMap(([color, n]) => {
+      const name = wsBoard.colorToName[color];
+      return name ? [[name, n]] : [];
+    }));
+    const byResource = (counts) => Object.fromEntries(Object.entries(counts || {}).map(([id, n]) => [RESOURCES[id - 1], n]));
+    const fields = {
+      stole: stats?.stole || 0,
+      lost: stats?.lost || 0,
+      stoleFrom: byName(stats?.stoleFrom),
+      lostTo: byName(stats?.lostTo),
+      stoleRes: byResource(stats?.stoleRes),
+      lostRes: byResource(stats?.lostRes),
+    };
+    let changed = false;
+    for (const [key, value] of Object.entries(fields)) {
+      if (JSON.stringify(ty[key]) === JSON.stringify(value)) continue;
+      ty[key] = value;
+      changed = true;
+    }
+    return changed;
+  }
+
+  // Project the board's colour-keyed stats into the existing UI/history schema.
+  // Once history is available, replace the whole DOM steal estimate as a unit.
   function syncStatsFromWS() {
     if (!wsBoard || !__cstBoard.ready(wsBoard)) return false;
-    let changed = false;
+    let changed = syncSelfName();
+    const hasStealHistory = activeStealBoard() && __cstBoard.hasStealHistory(wsBoard);
+    if (hasStealHistory) {
+      for (const name of Object.values(wsBoard.colorToName)) {
+        if (name && !state.players.has(name)) { getPlayer(name); changed = true; }
+      }
+    }
     state.players.forEach((p, name) => {
       const color = wsColorOf(name);
       if (color == null) return;
       const s = __cstBoard.statsOf(wsBoard, color);
+      if (hasStealHistory && syncStealTally(tallyOf(name), s)) changed = true;
       if (!s) return;
       const ty = tallyOf(name);
       if (ty.discards !== s.discards) { ty.discards = s.discards; changed = true; }
@@ -4578,20 +4622,6 @@
         ml[thiefName] = inner;
       }
       if (JSON.stringify(ty.monoLost || {}) !== JSON.stringify(ml)) { ty.monoLost = ml; changed = true; }
-      // Knight-steal RESOURCE breakdown (WS 14/15 — the one thing the DOM log can't
-      // see). The ⚔️/💔 COUNTS stay log-derived; we only add the per-resource split,
-      // and only where it's complete: self (always involved) or any player in a 2p
-      // game. In 3p+ an opponent's split would cover only the steals involving self
-      // (partial, wouldn't sum to the count), so we leave it empty there.
-      const complete = (name === state.selfName) || (state.players.size === 2);
-      if (complete) {
-        const sr = {};
-        for (const r of Object.keys(s.stoleRes)) sr[RESOURCES[parseInt(r, 10) - 1]] = s.stoleRes[r];
-        if (JSON.stringify(ty.stoleRes || {}) !== JSON.stringify(sr)) { ty.stoleRes = sr; changed = true; }
-        const lr = {};
-        for (const r of Object.keys(s.lostRes)) lr[RESOURCES[parseInt(r, 10) - 1]] = s.lostRes[r];
-        if (JSON.stringify(ty.lostRes || {}) !== JSON.stringify(lr)) { ty.lostRes = lr; changed = true; }
-      }
     });
     return changed;
   }
@@ -4624,8 +4654,8 @@
   // Pull WS-authoritative hands + stats into live state (no dice — for a finished
   // game or a record snapshot). Returns whether anything changed.
   function syncHandStatsFromWS() {
-    let ch = syncFromWS();
-    if (syncStatsFromWS()) ch = true;
+    let ch = syncStatsFromWS();
+    if (syncFromWS()) ch = true;
     return ch;
   }
   // The full live pull: hands + stats + dice. Each runs unconditionally (no ||
@@ -4639,6 +4669,7 @@
   let auditPrinted = false;   // the game-end audit prints once per game
   let endgameRecordDirty = false;  // a late WS frame left the saved Victory record behind live state → re-save needed
   let endgameRecordGameId = null;  // the WS gameId the saved Victory record belongs to (a new game must not patch it)
+  let retiredStealGameId = null;  // DOM may start the rematch before its WS snapshot arrives
 
   // ---- self-audit report (console) ----
   // Lays the same quantity from INDEPENDENT sources side by side per player — WS
@@ -4714,13 +4745,14 @@
         L.push('  gain: tally=' + ty.gained + ' ws=' + s.gained + flag(ty.gained, s.gained));
         L.push('  mono: tally=' + JSON.stringify(ty.monoTook || {}) + ' ws=' + JSON.stringify(s.monoTook));
         L.push('  steal: ws stole=' + s.stole + ' ' + JSON.stringify(s.stoleRes) + ' lost=' + s.lost + ' ' + JSON.stringify(s.lostRes)
-          + ' | panel ⚔️' + JSON.stringify(ty.stoleRes || {}) + ' 💔' + JSON.stringify(ty.lostRes || {}));
+          + ' | panel stole=' + (ty.stole || 0) + ' ' + JSON.stringify(ty.stoleRes || {})
+          + ' lost=' + (ty.lost || 0) + ' ' + JSON.stringify(ty.lostRes || {}));
       }
       // The panel now shows the WS geometry total (wsBoard); a glance check that it
       // still matches colonist's exact Victory figure at game end.
       const verdict = vic != null ? (wsBlock === vic ? ' [wsBoard ✓ victory]' : ' [wsBoard ✗ ' + wsBlock + '≠' + vic + ']') : '';
       L.push('  block: panel=' + blockLossOf(name) + ' wsBoard=' + wsBlock + (vic != null ? ' victory=' + vic : '') + verdict);
-      L.push('  (log-only) lost=' + (ty.lost || 0) + ' tradeFed=' + tradeFed);
+      L.push('  (log-only) tradeFed=' + tradeFed);
     });
     return L.join('\n');
   }

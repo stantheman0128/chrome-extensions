@@ -166,6 +166,44 @@ test('knight steals accumulate and dedup by index', () => {
   assert.deepEqual(board.statsOf(b, 2).stoleRes, { 4: 1, 5: 1 });
 });
 
+test('a new game clears self; an unresolved steal survives restore and can resolve on reconnect', () => {
+  const b = selfBoard(1);
+  b.gameId = 'previous';
+  const entry = { text: { type: 15, playerColor: 3, cardEnums: [2] } };
+  board.applyFullState(b, { gameSettings: { id: 'next' }, gameState: { gameLogState: { 4: entry } } });
+  assert.equal(b.selfColor, null);
+  assert.equal(board.statsOf(b, 1), null);
+  const saved = board.accrualSnapshot(b);
+  const restored = board.createBoard();
+  board.restoreAccrual(restored, saved);
+  const reconnect = { gameSettings: { id: 'next' }, gameState: {
+    gameLogState: { 4: { specificRecipients: [2] } },
+  } };
+  board.applyFullState(restored, reconnect);
+  board.applyFullState(restored, reconnect);
+  assert.equal(board.statsOf(restored, 2).lost, 1);
+  assert.deepEqual(board.statsOf(restored, 2).lostTo, { 3: 1 });
+  assert.deepEqual(board.statsOf(restored, 3).stoleFrom, { 2: 1 });
+});
+
+test('legacy accrual snapshot backfills steal stats without replaying saved hand movements', () => {
+  const b = board.createBoard();
+  const gameLogState = { 9: { text: { type: 16, playerColorThief: 3, playerColorVictim: 2 } } };
+  board.restoreAccrual(b, {
+    gameId: 'old', processedLog: [9], seenLog: 9,
+    handRecon: { 3: { unknown: 1 }, 2: { unknown: 0 } },
+    wsStats: { 2: { lost: 7, lostRes: { 1: 7 }, gained: 2 } },
+  });
+  const reconnect = { gameSettings: { id: 'old' }, gameState: { gameLogState } };
+  board.applyFullState(b, reconnect);
+  board.applyFullState(b, reconnect);
+  assert.equal(board.statsOf(b, 2).lost, 1);
+  assert.deepEqual(board.statsOf(b, 2).lostTo, { 3: 1 });
+  assert.deepEqual(board.statsOf(b, 2).lostRes, {});
+  assert.equal(board.statsOf(b, 2).gained, 2);
+  assert.equal(b.handRecon[3].unknown, 1);
+});
+
 test('knight steal resolves self from specificRecipients when selfColor is unset (reconnect)', () => {
   const b = board.createBoard();   // no applyFullState → b.selfColor stays null (the reconnect bug)
   board.applyDiff(b, diffLog({

@@ -58,3 +58,21 @@ test('"X stole from you" credits the loss to panel-self — no self-referential 
   assert.equal((thief.stoleFrom || {}).StanTheMan01, 1, 'thief stole from me');
   document.body.innerHTML = '';
 });
+
+test('a private DOM steal waits for self and survives reload before the panel appears', (t) => {
+  cst.resetState();
+  t.after(() => { document.body.innerHTML = ''; });
+  // Another human can share self's avatar. Feed their steal before the panel.
+  feed(STOLE_FROM_YOU.replace('icon_bot', 'icon_player'));
+  assert.equal(cst.state.selfName, null);
+  assert.equal(cst.state.tally['00skiVancity'], undefined);
+  cst.persistState();
+  cst.resetState();
+  cst.restoreState();
+  document.body.innerHTML = panelHTML([['playerRow-x', 'StanTheMan01', '1']]);
+  const gain = require('./fixtures/game-log').fixtures.got_self_grain;
+  feed(gain, gain);
+  assert.deepEqual(cst.state.tally.StanTheMan01.lostTo, { '00skiVancity': 1 });
+  assert.deepEqual(cst.state.tally.StanTheMan01.lostRes, { wool: 1 });
+  assert.equal(cst.state.tally['00skiVancity'].lost, 0);
+});
