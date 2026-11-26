@@ -15,7 +15,7 @@
 |---|---------|------|------|
 | 1 | [服務狀態監控 for ChatGPT](#ext-chatgpt-status-monitor) | `1.0.0` | [![下載 chatgpt-status-monitor](https://img.shields.io/badge/下載-chatgpt--status--monitor.zip-blue?style=for-the-badge&logo=googlechrome)](https://github.com/stantheman0128/chrome-extensions/releases/latest/download/chatgpt-status-monitor.zip) |
 | 2 | [Claude 服務狀態監控](#ext-claude-status-monitor) | `1.2.1` | [![下載 claude-status-monitor](https://img.shields.io/badge/下載-claude--status--monitor.zip-red?style=for-the-badge&logo=googlechrome)](https://github.com/stantheman0128/chrome-extensions/releases/latest/download/claude-status-monitor.zip) |
-| 3 | [Colonist.io Stats Tracker](#ext-colonist-stats-tracker) | `1.147.0` | [![下載 colonist-stats-tracker](https://img.shields.io/badge/下載-colonist--stats--tracker.zip-green?style=for-the-badge&logo=googlechrome)](https://github.com/stantheman0128/chrome-extensions/releases/latest/download/colonist-stats-tracker.zip) |
+| 3 | [Colonist.io Stats Tracker](#ext-colonist-stats-tracker) | `1.153.0` | [![下載 colonist-stats-tracker](https://img.shields.io/badge/下載-colonist--stats--tracker.zip-green?style=for-the-badge&logo=googlechrome)](https://github.com/stantheman0128/chrome-extensions/releases/latest/download/colonist-stats-tracker.zip) |
 | 4 | [Dcard 文章排版優化](#ext-dcard-article-formatter) | `1.0` | [![下載 dcard-article-formatter](https://img.shields.io/badge/下載-dcard--article--formatter.zip-orange?style=for-the-badge&logo=googlechrome)](https://github.com/stantheman0128/chrome-extensions/releases/latest/download/dcard-article-formatter.zip) |
 | 5 | [Remove Glasp Remnants](#ext-glasp-remnants-remover) | `1.0` | [![下載 glasp-remnants-remover](https://img.shields.io/badge/下載-glasp--remnants--remover.zip-9B59B6?style=for-the-badge&logo=googlechrome)](https://github.com/stantheman0128/chrome-extensions/releases/latest/download/glasp-remnants-remover.zip) |
 | 6 | [YouTube 精確時間](#ext-youtube-video-upload-time) | `9.11` | [![下載 youtube-video-upload-time](https://img.shields.io/badge/下載-youtube--video--upload--time.zip-blue?style=for-the-badge&logo=googlechrome)](https://github.com/stantheman0128/chrome-extensions/releases/latest/download/youtube-video-upload-time.zip) |
@@ -116,7 +116,7 @@
 
 **資料夾：** `colonist-stats-tracker/`
 
-**版本:** `1.147.0`
+**版本:** `1.153.0`
 
 在 [colonist.io](https://colonist.io/) 對局中即時統計擲骰分佈、各玩家資源與對局數據的浮動面板。它直接讀取遊戲自己的 WebSocket 訊息（colonist 為了畫出畫面，本來就會傳到你瀏覽器的棋盤、骰子、手牌等狀態），所以多數數字是精確的，重新整理也記得住。
 
@@ -281,6 +281,7 @@ chrome-extensions/
 │   ├── PRIVACY.md
 │   ├── ROADMAP.md
 │   ├── STORE_LISTING.md
+│   ├── background.js
 │   ├── board.js
 │   ├── content.js
 │   ├── manifest.json
